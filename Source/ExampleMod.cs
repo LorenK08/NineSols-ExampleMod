@@ -1,120 +1,247 @@
-﻿using System.Collections;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
+﻿
 using BepInEx;
 using BepInEx.Configuration;
-using HarmonyLib;
-using NineSolsAPI;
-using NineSolsAPI.Utils;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using System.Collections.Generic;
 
-namespace ExampleMod;
+[BepInPlugin(
+    "com.happyfusang.smiley",
+    "Happy Fusang",
+    "1.0.0"
+)]
+public class HappyFusangPlugin : BaseUnityPlugin
+{
+    private ConfigEntry<string> targetName;
+    private ConfigEntry<float> faceScale;
 
-[BepInDependency(NineSolsAPICore.PluginGUID)]
-[BepInPlugin(MyPluginInfo.PLUGIN_GUID, MyPluginInfo.PLUGIN_NAME, MyPluginInfo.PLUGIN_VERSION)]
-public class ExampleMod : BaseUnityPlugin {
-    // https://docs.bepinex.dev/articles/dev_guide/plugin_tutorial/4_configuration.html
-    private ConfigEntry<bool> enableSomethingConfig = null!;
-    private ConfigEntry<KeyboardShortcut> somethingKeyboardShortcut = null!;
+    private Renderer target;
+    private GameObject faceRoot;
 
-    private Harmony harmony = null!;
+    private float scanTimer;
 
-    private void Awake() {
-        Log.Init(Logger);
-        RCGLifeCycle.DontDestroyForever(gameObject);
+    private readonly List<GameObject> faceParts =
+        new List<GameObject>();
 
-        // Load patches from any class annotated with @HarmonyPatch
-        harmony = Harmony.CreateAndPatchAll(typeof(ExampleMod).Assembly);
+    private void Awake()
+    {
+        targetName = Config.Bind(
+            "General",
+            "TargetName",
+            "Fusang",
+            "Name fragment used to find the orb."
+        );
 
-        enableSomethingConfig = Config.Bind("General.Something", "Enable", true, "Enable the thing");
-        somethingKeyboardShortcut = Config.Bind("General.Something",
-            "Shortcut",
-            new KeyboardShortcut(KeyCode.H, KeyCode.LeftControl),
-            "Shortcut to execute");
+        faceScale = Config.Bind(
+            "General",
+            "FaceScale",
+            0.85f,
+            "Size of the smiley relative to the orb."
+        );
 
-        // Usage of the modding API is entirely optional.
-        // It provides utilities like the KeybindManager, utilities for Instantiating objects including the 
-        // NineSols lifecycle hooks, displaying toast messages and preloading objects from other scenes.
-        // If you do use the API make sure do have it installed when running your mod, and keep the dependency in the
-        // thunderstore.toml.
-
-        KeybindManager.Add(this, TestMethod, () => somethingKeyboardShortcut.Value);
-        KeybindManager.Add(this, LoadAssetBundle, KeyCode.T);
-
-        Logger.LogInfo($"Plugin {MyPluginInfo.PLUGIN_GUID} is loaded!");
+        Logger.LogInfo("Happy Fusang loaded!");
     }
 
-    private void TestMethod() {
-        if (!enableSomethingConfig.Value) return;
+    private void Update()
+    {
+        if (Input.GetKeyDown(KeyCode.F8))
+            DumpRenderers();
 
-        ToastManager.Toast("Shortcut activated");
-        Log.Info("Log messages will only show up in the logging console and LogOutput.txt");
+        scanTimer += Time.deltaTime;
 
-        // Sometimes variables aren't present in the title screen. Make sure to check for null to prevent crashes.
-        if (!Player.i) return;
+        if (target == null && scanTimer > 2f)
+        {
+            scanTimer = 0f;
+            FindOrb();
+        }
 
-        var hasHat = Player.i.GetFieldValue<bool>("_hasHat"); // gets the field via reflection
-        Player.i.SetHasHat(!hasHat);
+        if (target != null && faceRoot == null)
+            CreateFace();
     }
 
-    private void LoadAssetBundle() {
-        // const string path = "/home/jakob/dev/unity/RustyAssetBundleEXtractor/out.test";
-        // var allBytes = File.ReadAllBytes(path);
-        // var assetBundle = AssetBundle.LoadFromMemory(allBytes);
-
-        // The bundle is defined in the .csproj as <EmbeddedResource />
-        var assetBundle = AssemblyUtils.GetEmbeddedAssetBundle("ExampleMod.preloads.bundle");
-        // In a real mod you probably want to load the assetbundle once when you want to use it,
-        // and keep the spawned scene in memory if they're not too big.
-        // There's a bunch of optimizations you can figure out here.
-        if (assetBundle == null) {
-            ToastManager.Toast("Failed to load AssetBundle");
+    private void LateUpdate()
+    {
+        if (target == null || faceRoot == null)
             return;
-        }
 
-        StartCoroutine(SpawnEnemies(assetBundle));
+        UpdateFacePosition();
     }
 
-    // Loads all the scenes contained in the AssetBundle, and spawn copies of their objects
-    private static IEnumerator SpawnEnemies(AssetBundle bundle) {
-        var sceneNames = bundle.GetAllScenePaths()
-            .Select(Path.GetFileNameWithoutExtension)
-            .ToList();
+    private void FindOrb()
+    {
+        Renderer[] renderers =
+            FindObjectsOfType<Renderer>(true);
 
-        var start = Time.time;
-        var ops = sceneNames
-            .Select(sceneName => SceneManager.LoadSceneAsync(sceneName, LoadSceneMode.Additive))
-            .ToList();
-        foreach (var op in ops) yield return op;
+        foreach (Renderer r in renderers)
+        {
+            if (r == null)
+                continue;
 
-        Log.Info($"Loading took {Time.time - start}s");
-        bundle.Unload(false);
+            if (r.gameObject.name.Contains(
+                targetName.Value,
+                System.StringComparison.OrdinalIgnoreCase))
+            {
+                target = r;
 
-        try {
-            List<GameObject> bosses = [];
-            foreach (var prefab in sceneNames.Select(SceneManager.GetSceneByName)
-                         .SelectMany(scene => scene.GetRootGameObjects())) {
-                ToastManager.Toast($"Spawning {prefab.name}");
-                var instantiation = ObjectUtils.InstantiateInit(prefab);
-                instantiation.SetActive(true);
-                instantiation.transform.position = Player.i.transform.position;
-                bosses.Add(instantiation);
+                Logger.LogInfo(
+                    "Found Fusang target: " + r.name
+                );
+
+                return;
             }
-
-            yield return new WaitForSeconds(20);
-
-            bosses.ForEach(Destroy);
-        } finally {
-            sceneNames.ForEach(sceneName => SceneManager.UnloadSceneAsync(sceneName));
         }
     }
 
+    private GameObject MakePart(
+        string name,
+        Vector3 scale,
+        Color color)
+    {
+        GameObject obj = GameObject.CreatePrimitive(
+            PrimitiveType.Sphere
+        );
 
-    private void OnDestroy() {
-        // Make sure to clean up resources here to support hot reloading
+        obj.name = "HappyFusang_" + name;
 
-        harmony.UnpatchSelf();
+        Collider col = obj.GetComponent<Collider>();
+
+        if (col != null)
+            Destroy(col);
+
+        Renderer renderer = obj.GetComponent<Renderer>();
+
+        Material mat = new Material(
+            Shader.Find("Sprites/Default")
+        );
+
+        mat.color = color;
+        renderer.material = mat;
+
+        obj.transform.SetParent(faceRoot.transform, false);
+        obj.transform.localScale = scale;
+
+        faceParts.Add(obj);
+
+        return obj;
+    }
+
+    private void CreateFace()
+    {
+        faceRoot = new GameObject("HappyFusang_Face");
+
+        Color black = Color.black;
+
+        // Eyes
+        MakePart(
+            "LeftEye",
+            Vector3.one * 0.16f,
+            black
+        );
+
+        MakePart(
+            "RightEye",
+            Vector3.one * 0.16f,
+            black
+        );
+
+        // Curved smile, constructed from small spheres
+        for (int i = 0; i <= 12; i++)
+        {
+            float t = i / 12f;
+
+            float x = Mathf.Lerp(-0.38f, 0.38f, t);
+
+            float y = -0.15f -
+                0.22f * Mathf.Sin(t * Mathf.PI);
+
+            MakePart(
+                "Smile" + i,
+                Vector3.one * 0.075f,
+                black
+            );
+        }
+
+        Logger.LogInfo("Created the smiley face!");
+    }
+
+    private void UpdateFacePosition()
+    {
+        Bounds bounds = target.bounds;
+
+        Vector3 center = bounds.center;
+
+        Camera cam = Camera.main;
+
+        if (cam == null)
+            return;
+
+        Vector3 direction =
+            (cam.transform.position - center).normalized;
+
+        float radius = Mathf.Max(
+            bounds.extents.x,
+            bounds.extents.y,
+            bounds.extents.z
+        );
+
+        faceRoot.transform.position =
+            center + direction * radius * 1.015f;
+
+        faceRoot.transform.rotation =
+            Quaternion.LookRotation(direction);
+
+        float size = radius * faceScale.Value;
+
+        faceRoot.transform.localScale =
+            Vector3.one * size;
+
+        // Eyes
+        faceParts[0].transform.localPosition =
+            new Vector3(-0.23f, 0.18f, 0f);
+
+        faceParts[1].transform.localPosition =
+            new Vector3(0.23f, 0.18f, 0f);
+
+        // Smile
+        for (int i = 0; i <= 12; i++)
+        {
+            float t = i / 12f;
+
+            float x = Mathf.Lerp(-0.38f, 0.38f, t);
+
+            float y = -0.15f -
+                0.22f * Mathf.Sin(t * Mathf.PI);
+
+            faceParts[i + 2].transform.localPosition =
+                new Vector3(x, y, 0f);
+        }
+    }
+
+    private void DumpRenderers()
+    {
+        Renderer[] renderers =
+            FindObjectsOfType<Renderer>(true);
+
+        Logger.LogInfo("=== SCENE RENDERERS ===");
+
+        foreach (Renderer r in renderers)
+        {
+            if (r == null)
+                continue;
+
+            Logger.LogInfo(
+                r.name +
+                " | Position: " + r.bounds.center +
+                " | Size: " + r.bounds.size
+            );
+        }
+
+        Logger.LogInfo("=== END RENDERERS ===");
+    }
+
+    private void OnDestroy()
+    {
+        if (faceRoot != null)
+            Destroy(faceRoot);
     }
 }
