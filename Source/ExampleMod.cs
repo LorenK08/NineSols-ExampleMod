@@ -1,247 +1,227 @@
-﻿
+using System;
+using System.IO;
+using System.Linq;
 using BepInEx;
 using BepInEx.Configuration;
 using UnityEngine;
-using UnityEngine.SceneManagement;
-using System.Collections.Generic;
 
-[BepInPlugin(
-    "com.happyfusang.smiley",
-    "Happy Fusang",
-    "1.0.0"
-)]
+[BepInPlugin("com.happyfusang.smiley", "Happy Fusang", "1.2.0")]
 public class HappyFusangPlugin : BaseUnityPlugin
 {
-    private ConfigEntry<string> targetName;
-    private ConfigEntry<float> faceScale;
-
-    private Renderer target;
-    private GameObject faceRoot;
-
+    private ConfigEntry<string> imagePath = null!;
+    private ConfigEntry<string> sceneName = null!;
+    private ConfigEntry<string> targetPath = null!;
+    private string pluginDirectory = "";
+    private Texture2D? image;
+    private MeshRenderer? target;
+    private Material[]? originalMaterials;
+    private Material[]? replacementMaterials;
     private float scanTimer;
-
-    private readonly List<GameObject> faceParts =
-        new List<GameObject>();
+    private bool selectorOpen;
+    private string[] availableImages = Array.Empty<string>();
+    private Vector2 scroll;
+    private string status = "";
 
     private void Awake()
     {
-        targetName = Config.Bind(
-            "General",
-            "TargetName",
-            "Fusang",
-            "Name fragment used to find the orb."
-        );
+        pluginDirectory = Path.GetDirectoryName(typeof(HappyFusangPlugin).Assembly.Location) ?? Paths.PluginPath;
+        imagePath = Config.Bind("General", "ImagePath", "HappyFusang.png",
+            "PNG or JPG path, relative to the DLL directory or absolute. F9 opens the image selector.");
+        sceneName = Config.Bind("Target", "Scene", "A11_S0_Boss_YiGung",
+            "Scene name fragment for the Eigong arena.");
+        targetPath = Config.Bind("Target", "HierarchySuffix", "STGiantBall/Ball/Mesh_WhiteBall",
+            "Hierarchy suffix of the white ball mesh found in the arena assets.");
+        try { Directory.CreateDirectory(Path.Combine(pluginDirectory, "Images")); }
+        catch (Exception e) { Logger.LogWarning("Could not create Images folder: " + e.Message); }
+        LoadImage(imagePath.Value);
+        Logger.LogInfo("Happy Fusang loaded. Press F9 to select an image.");
+    }
 
-        faceScale = Config.Bind(
-            "General",
-            "FaceScale",
-            0.85f,
-            "Size of the smiley relative to the orb."
-        );
+    private bool LoadImage(string path)
+    {
+        Texture2D? next = null;
+        try
+        {
+            string fullPath = Path.IsPathRooted(path) ? path : Path.Combine(pluginDirectory, path);
+            if (!File.Exists(fullPath))
+            {
+                status = "Image not found: " + path;
+                Logger.LogWarning(status);
+                return false;
+            }
+            next = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            if (!ImageConversion.LoadImage(next, File.ReadAllBytes(fullPath)))
+                throw new InvalidDataException("Unsupported image data.");
+            next.name = "HappyFusang_Image";
+            next.wrapMode = TextureWrapMode.Repeat;
+            next.filterMode = FilterMode.Bilinear;
+            if (replacementMaterials != null)
+                foreach (var material in replacementMaterials)
+                    if (material != null) material.mainTexture = next;
+            var previous = image;
+            image = next;
+            if (previous != null) Destroy(previous);
+            status = "Selected: " + path;
+            Logger.LogInfo(status);
+            return true;
+        }
+        catch (Exception e)
+        {
+            if (next != null) Destroy(next);
+            status = "Could not load image: " + e.Message;
+            Logger.LogWarning(status);
+            return false;
+        }
+    }
 
-        Logger.LogInfo("Happy Fusang loaded!");
+    private static string HierarchyPath(Transform transform)
+    {
+        string path = transform.name;
+        while (transform.parent != null)
+        {
+            transform = transform.parent;
+            path = transform.name + "/" + path;
+        }
+        return path;
+    }
+
+    private bool InScene(Component component)
+    {
+        var scene = component.gameObject.scene;
+        return scene.IsValid() && scene.isLoaded &&
+            (string.IsNullOrEmpty(sceneName.Value) ||
+             scene.name.IndexOf(sceneName.Value, StringComparison.OrdinalIgnoreCase) >= 0);
     }
 
     private void Update()
     {
-        if (Input.GetKeyDown(KeyCode.F8))
-            DumpRenderers();
-
-        scanTimer += Time.deltaTime;
-
-        if (target == null && scanTimer > 2f)
+        if (Input.GetKeyDown(KeyCode.F9))
         {
-            scanTimer = 0f;
-            FindOrb();
+            selectorOpen = !selectorOpen;
+            if (selectorOpen) RefreshImages();
         }
+        if (Input.GetKeyDown(KeyCode.F8))
+            DumpCandidates();
 
-        if (target != null && faceRoot == null)
-            CreateFace();
-    }
-
-    private void LateUpdate()
-    {
-        if (target == null || faceRoot == null)
-            return;
-
-        UpdateFacePosition();
-    }
-
-    private void FindOrb()
-    {
-        Renderer[] renderers =
-            FindObjectsOfType<Renderer>(true);
-
-        foreach (Renderer r in renderers)
+        if (target != null && InScene(target)) return;
+        if (target != null || replacementMaterials != null) Restore();
+        if (image == null) return;
+        scanTimer += Time.unscaledDeltaTime;
+        if (scanTimer < 2f) return;
+        scanTimer = 0f;
+        if (string.IsNullOrWhiteSpace(targetPath.Value)) return;
+        foreach (var renderer in FindObjectsOfType<MeshRenderer>(true))
         {
-            if (r == null)
-                continue;
-
-            if (r.gameObject.name.Contains(
-                targetName.Value,
-                System.StringComparison.OrdinalIgnoreCase))
+            if (!InScene(renderer)) continue;
+            string path = HierarchyPath(renderer.transform);
+            if (path.EndsWith("/" + targetPath.Value, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(path, targetPath.Value, StringComparison.OrdinalIgnoreCase))
             {
-                target = r;
-
-                Logger.LogInfo(
-                    "Found Fusang target: " + r.name
-                );
-
-                return;
+                Apply(renderer);
+                if (target != null) return;
             }
         }
     }
 
-    private GameObject MakePart(
-        string name,
-        Vector3 scale,
-        Color color)
+    private void Apply(MeshRenderer renderer)
     {
-        GameObject obj = GameObject.CreatePrimitive(
-            PrimitiveType.Sphere
-        );
-
-        obj.name = "HappyFusang_" + name;
-
-        Collider col = obj.GetComponent<Collider>();
-
-        if (col != null)
-            Destroy(col);
-
-        Renderer renderer = obj.GetComponent<Renderer>();
-
-        Material mat = new Material(
-            Shader.Find("Sprites/Default")
-        );
-
-        mat.color = color;
-        renderer.material = mat;
-
-        obj.transform.SetParent(faceRoot.transform, false);
-        obj.transform.localScale = scale;
-
-        faceParts.Add(obj);
-
-        return obj;
-    }
-
-    private void CreateFace()
-    {
-        faceRoot = new GameObject("HappyFusang_Face");
-
-        Color black = Color.black;
-
-        // Eyes
-        MakePart(
-            "LeftEye",
-            Vector3.one * 0.16f,
-            black
-        );
-
-        MakePart(
-            "RightEye",
-            Vector3.one * 0.16f,
-            black
-        );
-
-        // Curved smile, constructed from small spheres
-        for (int i = 0; i <= 12; i++)
+        if (image == null) return;
+        Shader shader = Shader.Find("Unlit/Transparent");
+        if (shader == null) shader = Shader.Find("Unlit/Texture");
+        if (shader == null)
         {
-            float t = i / 12f;
-
-            float x = Mathf.Lerp(-0.38f, 0.38f, t);
-
-            float y = -0.15f -
-                0.22f * Mathf.Sin(t * Mathf.PI);
-
-            MakePart(
-                "Smile" + i,
-                Vector3.one * 0.075f,
-                black
-            );
-        }
-
-        Logger.LogInfo("Created the smiley face!");
-    }
-
-    private void UpdateFacePosition()
-    {
-        Bounds bounds = target.bounds;
-
-        Vector3 center = bounds.center;
-
-        Camera cam = Camera.main;
-
-        if (cam == null)
+            Logger.LogWarning("No unlit texture shader available.");
             return;
-
-        Vector3 direction =
-            (cam.transform.position - center).normalized;
-
-        float radius = Mathf.Max(
-            bounds.extents.x,
-            bounds.extents.y,
-            bounds.extents.z
-        );
-
-        faceRoot.transform.position =
-            center + direction * radius * 1.015f;
-
-        faceRoot.transform.rotation =
-            Quaternion.LookRotation(direction);
-
-        float size = radius * faceScale.Value;
-
-        faceRoot.transform.localScale =
-            Vector3.one * size;
-
-        // Eyes
-        faceParts[0].transform.localPosition =
-            new Vector3(-0.23f, 0.18f, 0f);
-
-        faceParts[1].transform.localPosition =
-            new Vector3(0.23f, 0.18f, 0f);
-
-        // Smile
-        for (int i = 0; i <= 12; i++)
+        }
+        var originals = renderer.sharedMaterials;
+        var replacements = new Material[originals.Length];
+        for (int i = 0; i < originals.Length; i++)
         {
-            float t = i / 12f;
+            var material = new Material(shader);
+            material.name = "HappyFusang_Orb";
+            material.mainTexture = image;
+            if (originals[i] != null)
+                material.renderQueue = originals[i].renderQueue;
+            replacements[i] = material;
+        }
+        originalMaterials = originals;
+        replacementMaterials = replacements;
+        target = renderer;
+        renderer.sharedMaterials = replacements;
+        Logger.LogInfo("Wrapped image onto: " + HierarchyPath(renderer.transform));
+    }
 
-            float x = Mathf.Lerp(-0.38f, 0.38f, t);
-
-            float y = -0.15f -
-                0.22f * Mathf.Sin(t * Mathf.PI);
-
-            faceParts[i + 2].transform.localPosition =
-                new Vector3(x, y, 0f);
+    private void RefreshImages()
+    {
+        try
+        {
+            availableImages = Directory.EnumerateFiles(Path.Combine(pluginDirectory, "Images"))
+                .Concat(Directory.EnumerateFiles(pluginDirectory))
+                .Where(p => new[] { ".png", ".jpg", ".jpeg" }.Contains(Path.GetExtension(p).ToLowerInvariant()))
+                .Select(p => p.Substring(pluginDirectory.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+        catch (Exception e)
+        {
+            availableImages = Array.Empty<string>();
+            status = "Could not list images: " + e.Message;
         }
     }
 
-    private void DumpRenderers()
+    private void OnGUI()
     {
-        Renderer[] renderers =
-            FindObjectsOfType<Renderer>(true);
-
-        Logger.LogInfo("=== SCENE RENDERERS ===");
-
-        foreach (Renderer r in renderers)
+        if (!selectorOpen) return;
+        GUILayout.BeginArea(new Rect(20, 20, 360, 390), GUI.skin.box);
+        GUILayout.Label("Happy Fusang - select image");
+        GUILayout.Label("Place PNG or JPG files in the Images folder.");
+        if (GUILayout.Button("Refresh")) RefreshImages();
+        scroll = GUILayout.BeginScrollView(scroll, GUILayout.Height(260));
+        foreach (string path in availableImages)
         {
-            if (r == null)
-                continue;
-
-            Logger.LogInfo(
-                r.name +
-                " | Position: " + r.bounds.center +
-                " | Size: " + r.bounds.size
-            );
+            if (GUILayout.Button(path) && LoadImage(path))
+            {
+                imagePath.Value = path;
+                selectorOpen = false;
+            }
         }
+        if (availableImages.Length == 0) GUILayout.Label("No images found.");
+        GUILayout.EndScrollView();
+        GUILayout.Label(status);
+        if (GUILayout.Button("Close (F9)")) selectorOpen = false;
+        GUILayout.EndArea();
+    }
 
-        Logger.LogInfo("=== END RENDERERS ===");
+    private void DumpCandidates()
+    {
+        foreach (var r in FindObjectsOfType<MeshRenderer>(true))
+        {
+            if (!InScene(r)) continue;
+            string path = HierarchyPath(r.transform);
+            if (path.IndexOf("STGiantBall", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                path.IndexOf("WhiteBall", StringComparison.OrdinalIgnoreCase) >= 0)
+                Logger.LogInfo(r.gameObject.scene.name + " | " + path + " | " + r.bounds.size);
+        }
+    }
+
+    private void Restore()
+    {
+        if (target != null && originalMaterials != null && replacementMaterials != null)
+        {
+            var current = target.sharedMaterials;
+            if (current.SequenceEqual(replacementMaterials))
+                target.sharedMaterials = originalMaterials;
+        }
+        if (replacementMaterials != null)
+            foreach (var material in replacementMaterials)
+                if (material != null) Destroy(material);
+        target = null;
+        originalMaterials = null;
+        replacementMaterials = null;
     }
 
     private void OnDestroy()
     {
-        if (faceRoot != null)
-            Destroy(faceRoot);
+        Restore();
+        if (image != null) Destroy(image);
     }
 }

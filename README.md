@@ -1,59 +1,30 @@
-# Nine Sols Example Mod
+# Happy Fusang
 
-## Set up your mod
-1. Set up modding with BepInEx and r2modman: [Wiki: Getting Started](https://github.com/nine-sols-modding/Resources/wiki/Getting-started)
-   1. download the `NineSolsAPI` mod if you want to use it, 
-2. clone this repo ([generate from this template](https://github.com/new?template_name=NineSols-ExampleMod&template_owner=jakobhellermann), then update the `.csproj`
-   1. Change `<AssemblyName>` to your mod name
-   2. Make sure the `<NineSolsPath>` points to the installed game
-3. Install `tcli` tool for building thunderstore mods: `dotnet tool install -g tcli`
-4. Follow the **Building** section to make sure everything works as expected. Load into a game and press `Ctrl-H` to toggle your hat wherever you are.
+Wrap a custom image around the white ball above Fusang in the Eigong arena.
 
-_Next steps_:
-- setup hot reloading for faster iteration times
-- use a tool like [ILSpy](https://github.com/icsharpcode/ILSpy) or [dnSpy](https://github.com/dnSpy/dnSpy) to decompile the game code
-- check out the [UnityExplorer](https://thunderstore.io/c/nine-sols/p/ninesolsmodding/UnityExplorer/) mod to investigate objects in the game
+## Choose an image
 
-## Building
+1. Install the built `HappyFusang.dll` in `BepInEx/plugins/HappyFusang/`.
+2. Put PNG or JPG files in `BepInEx/plugins/HappyFusang/Images/`. The mod creates this folder on its first launch if it can.
+3. Launch Nine Sols and press **F9** to open the image selector.
+4. Choose a file. The image is applied immediately if the ball is loaded, or when the arena loads.
 
-If you run
+Press **Refresh** in the selector after adding files while the game is running. The selection is saved in `BepInEx/config/com.happyfusang.smiley.cfg`. You can also set `General.ImagePath` there to an absolute path or a path relative to the DLL.
+
+The image uses the mesh's existing UV coordinates. A wide image can cover the full circumference. Seams and distortion depend on the mesh UVs. The replacement uses an unlit material so the image remains visible.
+
+## Build
+
+Set `NineSolsPath` in `Source/ExampleMod.csproj` to the game installation, then run
+
 ```sh
-dotnet publish
-```
-it will build the DLL of your mod (`Source/bin/Release/netstandard2.1/publish/ExampleMod.dll`), then use `tcli` to
-package the mod into a thunderstore-compatible zip in `thunderstore/build/`.
-
-You can import that mod into your r2modman instance like this:
-<img alt="r2modman config to import local mod" src="https://github.com/user-attachments/assets/c8e02c83-5d71-4a65-89ef-acf93db85327" width="600">
-
-
-## Publishing
-
-Make sure to fill out all fields in the [thunderstore.toml](./thunderstore/thunderstore.toml).
-Then go to https://thunderstore.io/c/nine-sols/create and upload your mod zip, or use tcli with a token created in
-[thunderstore.io](thunderstore.io) at `Settings / Teams / Service Accounts`:
-```sh
-tcli build --config-path ../thunderstore/thunderstore.toml --token $token
+dotnet build -p:UseSharedCompilation=false
 ```
 
-## Hot Reloading
+The DLL is in `Source/bin/Debug/netstandard2.1/`.
 
-Building the mod and restarting the game after every minor change becomes cumbersome quickly. Luckily, BepInEx supports hot reloading of DLLs via [ScriptEngine](https://github.com/BepInEx/BepInEx.Debug).
+## Target and diagnostics
 
-Download the [ScriptEngine](https://thunderstore.io/c/nine-sols/p/ninesolsmodding/BepinExScriptEngine/) mod in your r2modman instance, and the game will be able to reload DLLs from `r2modmanProfileFolder/BepInEx/scripts/`.
+The default target is `STGiantBall/Ball/Mesh_WhiteBall`, identified in the Eigong scene assets. The scene filter and hierarchy suffix can be changed in the config. Press **F8** in the arena to log matching mesh paths to `BepInEx/LogOutput.log` if the target is not found. The scene filter may be left empty to search all loaded scenes.
 
-Go into the `ExampleMod.csproj` file and fill out the `<ProfileDir>` and uncomment the `<CopyDir>` below it.
-Now, whenever you hit "Build" in your IDE, the mod DLL will be placed into that `scripts` folder.
-
-Note: **Disable your mod in r2modman if it is active to prevent it from being loaded twice!**
-
-By default, ScriptEngine will only reload scripts when you press `F6`, but you can go into r2modman's Config Editor and 
-edit `BepInEx\config\com.bepis.bepinex.scriptengine.cfg` to have
-- `EnableFileSystemWatcher=true`
-- `AutoReloadDelay=0`
-- `LoadOnStart=true`
-
-to reload scripts immediately.
-
-Hot reloading works by first destroying your mod instance game objects and then reinstantiating them, so make sure to clean
-up any state you left in the `OnDestroy` callback.
+The mesh name was identified from the installed game assets. The visual result still needs in-game verification.
